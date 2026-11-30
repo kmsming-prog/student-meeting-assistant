@@ -6,10 +6,11 @@ const mediaOrigin = 'https://api-data.line.me/v2/bot';
 const userPattern = /^U[0-9a-f]{32}$/;
 const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}';
 const selectionPattern = new RegExp('^rma:(choice|confirm):(' + uuid + '):([0-2])$');
-const bookingPattern = new RegExp('^rma:(book-choice|book-confirm|book-name|book-page|book-more):(' + uuid + '):(0|[1-9][0-9]?)$');
+const bookingPattern = new RegExp('^rma:(book-choice|book-confirm|book-name|book-topic|book-page|book-more):(' + uuid + '):(0|[1-9][0-9]?)$');
 const declinePattern = new RegExp('^rma:(decline|book-decline):(' + uuid + ')$');
 const testPattern = new RegExp('^rma:test:(' + uuid + ')$');
 const rebookPattern = new RegExp('^rma:rebook:(' + uuid + ')$');
+const cancellationPattern = new RegExp('^rma:(book-cancel|book-keep):(' + uuid + '):([0-9]{13})$');
 
 export function textMessage(text) {
   return { type: 'text', text };
@@ -26,8 +27,9 @@ function button(label, data) {
   return { type: 'postback', label, data };
 }
 
-export const registrationButton = button('學生身分登記', 'rma:register');
-export const bookingButton = button('預約晤談', 'rma:book');
+export const registrationButton = button('登記姓名', 'rma:register');
+export const bookingButton = button('預約／取消晤談', 'rma:book');
+export const topicLimit = 60;
 export const noSuitableTimeReply = '已記錄你的需求，會通知老師協助安排。如果不急，也可以下週再預約。';
 const BOOKING_TEMPLATE_SLOT_LIMIT = 3;
 const BOOKING_PAGE_SIZE = 6;
@@ -126,8 +128,16 @@ export function confirmationMessage(item, index, booking, bookingName) {
       fillInText: '預約名稱 ',
     });
   }
+  if (newBooking && item.participant_key !== TEACHER) {
+    actions.push({
+      ...button('選填會談主題', 'rma:book-topic:' + item.id + ':' + index),
+      inputOption: 'openKeyboard',
+      fillInText: '會談主題 ',
+    });
+  }
   actions.push(button('以上時間都不行', 'rma:' + (booking ? 'book-decline' : 'decline') + ':' + item.id));
-  return buttons(newBooking ? text + '\n預約名稱 ' + bookingName : text, actions);
+  const details = newBooking ? text + '\n預約名稱 ' + bookingName : text;
+  return buttons(item.topic && newBooking ? details + '\n已填寫會談主題' : details, actions);
 }
 
 export function conflictMessage(item) {
@@ -142,6 +152,15 @@ export function bookingEntryMessage(text, offerRegistration = false) {
   const actions = [bookingButton];
   if (offerRegistration) actions.push(registrationButton);
   return buttons(text, actions);
+}
+
+export function cancellationMessage(row) {
+  const selection = row.id + ':' + row.target_start;
+  return buttons('你已預約 ' + intervalLabel(row.target_start, row.target_end) +
+    '（台灣時間）的學生晤談。要取消這筆預約嗎？', [
+    button('確認取消', 'rma:book-cancel:' + selection),
+    button('保留預約', 'rma:book-keep:' + selection),
+  ]);
 }
 
 export function registrationNameMessage(instructions = '第一次預約請先登記完整姓名。') {
@@ -177,6 +196,11 @@ export function lineAction(event) {
     const data = event.postback?.data ?? '';
     if (data === bookingButton.data) return { ...base, type: 'book' };
     if (data === 'rma:register') return { ...base, type: 'register' };
+    const cancellation = cancellationPattern.exec(data);
+    if (cancellation) {
+      const [, type, caseId, start] = cancellation;
+      return { ...base, type, caseId, start: Number(start) };
+    }
     const rebook = rebookPattern.exec(data);
     if (rebook) return { ...base, type: 'rebook', conflictId: rebook[1] };
     const choice = selectionPattern.exec(data) ?? bookingPattern.exec(data);
@@ -198,13 +222,15 @@ export function lineAction(event) {
     if (binding) return { ...base, type: 'bind', code: binding[1] };
     if (text === '狀態') return { ...base, type: 'status' };
     if (text === '待改期') return { ...base, type: 'conflict-status' };
-    if (text === '學生身分登記') return { ...base, type: 'register' };
+    if (text === registrationButton.label || text === '學生身分登記') return { ...base, type: 'register' };
     if (text === '學生姓名') return { ...base, type: 'registration-prompt' };
     const student = /^學生姓名\s*([^\r\n]+)$/.exec(text);
     if (student) return { ...base, type: 'registration-submit', name: student[1] };
-    if (text === bookingButton.label || text === '預約會議' || text === '預約') return { ...base, type: 'book' };
+    if ([bookingButton.label, '預約晤談', '預約會議', '預約'].includes(text)) return { ...base, type: 'book' };
     const name = /^預約名稱(?:\s+([\s\S]*))?$/.exec(text);
     if (name) return { ...base, type: 'book-name-text', name: name[1] ?? '' };
+    const topic = /^(?:會談|晤談)主題(?:\s+([\s\S]*))?$/.exec(text);
+    if (topic) return { ...base, type: 'book-topic-text', topic: topic[1] ?? '' };
   }
   return null;
 }

@@ -1,8 +1,8 @@
 import { TEACHER } from './config.mjs';
-import { bookingEntryMessage, registrationNameMessage } from './line.mjs';
+import { bookingEntryMessage, registrationButton, registrationNameMessage } from './line.mjs';
 import { bookingFriendProfile } from './menu.mjs';
 
-const unavailable = '這個姓名已有身分登記。如需更換 LINE 帳號，請聯絡老師。';
+const unavailable = '這個姓名已登記在另一個 LINE 帳號。如需更換帳號，請聯絡老師。';
 
 function normalize(name) {
   return typeof name === 'string' ? name.normalize('NFC').trim() : '';
@@ -17,7 +17,7 @@ export class RegistrationFlow {
 
   registeredMessage(key, bookingName) {
     const name = key === TEACHER ? '老師' : this.students.find(student => student.key === key)?.name ?? bookingName;
-    return name ? '你已經用「' + name + '」身分登記。' : '你的 LINE 已完成學生晤談助理的身分登記。';
+    return name ? '你登記的姓名是「' + name + '」。' : '你的 LINE 已完成姓名登記。';
   }
 
   async handle(action, now) {
@@ -35,7 +35,7 @@ export class RegistrationFlow {
     } catch {
       return respond('目前無法確認 LINE 好友狀態。請稍後再試。');
     }
-    if (!profile) return respond('請先將本官方帳號加入好友，再點「學生身分登記」。');
+    if (!profile) return respond('請先將本官方帳號加入好友，再點「' + registrationButton.label + '」。');
 
     const fromNickname = action.type === 'register';
     const name = normalize(fromNickname ? profile.displayName : action.name);
@@ -50,10 +50,10 @@ export class RegistrationFlow {
       identitySource: fromNickname ? 'nickname' : 'name', bookingName: fromNickname ? null : name,
     }, now);
     if (!fresh) return {};
-    if (selected) return { reply: student.name + '，學生身分登記完成。固定晤談的改期通知會送到這裡。' };
+    if (selected) return { reply: student.name + '，姓名登記完成。固定晤談的改期通知會送到這裡。' };
     const current = await store.participantByLine(action.userId);
     if (current) return { reply: this.registeredMessage(current.key) };
     const saved = await store.bookingNameByLine(action.userId);
-    return { reply: saved ? bookingEntryMessage('已登記姓名「' + saved + '」。請點「預約晤談」選擇時間。') : unavailable };
+    return { reply: saved ? bookingEntryMessage('已登記姓名「' + saved + '」。請點下方按鈕管理晤談。') : unavailable };
   }
 }

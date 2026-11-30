@@ -15,7 +15,7 @@ test('a unique roster nickname registers a LINE friend on tap once and keeps the
   line.profile = async () => ({ displayName: '甲同學' });
   const invite = await app.issueInvite('lin');
   const tap = action('register', 'lin');
-  assert.match((await app.onLine(tap)).reply, /甲同學，學生身分登記完成/);
+  assert.match((await app.onLine(tap)).reply, /甲同學，姓名登記完成/);
   assert.deepEqual(await app.onLine(tap), {});
   assert.deepEqual({ ...await store.participantByLine(ids.lin) }, { key: 'lin', active: 1 });
   assert.match((await app.onLine(action('bind', 'stranger', { code: invite.code }))).reply, /已使用/);
@@ -40,16 +40,16 @@ test('a friend with another nickname gets a keyboard button and can register the
     type: 'message', source: { type: 'user', userId: ids.pan }, timestamp: monday,
     webhookEventId: 'student-name-01', message: { type: 'text', text: '學生姓名乙同學' },
   });
-  assert.match((await app.onLine(message)).reply, /乙同學，學生身分登記完成/);
+  assert.match((await app.onLine(message)).reply, /乙同學，姓名登記完成/);
   assert.equal(sqlite.prepare("SELECT detail FROM audit WHERE action='student_registered'").get().detail, 'pan:name');
-  assert.equal((await app.onLine(action('registration-submit', 'pan', { name: '甲同學' }))).reply, '你已經用「乙同學」身分登記。');
+  assert.equal((await app.onLine(action('registration-submit', 'pan', { name: '甲同學' }))).reply, '你登記的姓名是「乙同學」。');
   assert.deepEqual({ ...await store.participantByLine(ids.pan) }, { key: 'pan', active: 1 });
 });
 
 test('registration and status display the identity already assigned to this LINE account', async () => {
   const { app, action } = await fixture();
   for (const [person, name] of [['teacher', '老師'], ['lin', '甲同學'], ['pan', '乙同學']]) {
-    const expected = '你已經用「' + name + '」身分登記。';
+    const expected = '你登記的姓名是「' + name + '」。';
     assert.equal((await app.onLine(action('register', person))).reply, expected);
     assert.equal((await app.onLine(action('status', person))).reply.template.text, expected);
   }
@@ -65,8 +65,8 @@ test('registration excludes non-friends and parallel claims preserve the first b
   friends.add(ids.lin);
   friends.add(ids.stranger);
   const results = await Promise.all(['lin', 'stranger'].map(person => app.onLine(action('register', person))));
-  assert.equal(results.filter(({ reply }) => /甲同學，學生身分登記完成/.test(reply)).length, 1);
-  assert.equal(results.filter(({ reply }) => /已有身分登記/.test(reply)).length, 1);
+  assert.equal(results.filter(({ reply }) => /甲同學，姓名登記完成/.test(reply)).length, 1);
+  assert.equal(results.filter(({ reply }) => /已登記在另一個 LINE 帳號/.test(reply)).length, 1);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM audit WHERE action='student_registered'").get().count, 1);
 });
 

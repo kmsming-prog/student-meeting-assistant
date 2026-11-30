@@ -116,7 +116,8 @@ test('scan opens cases for the next 45 days and uses later Calendar data only fo
 
 test('claiming overlapping slots from different meetings is atomic', async () => {
   const events = [...sampleEvents(), event('pan-conflict', friday)];
-  const { app, action, updates, sqlite } = await fixture({ events });
+  const { app, action, updates, sqlite, setNow } = await fixture({ events });
+  setNow(friday - 3 * DAY);
   assert.equal(await app.scan(), 2);
   const [lin, pan] = sqlite.prepare('SELECT * FROM cases ORDER BY student_key').all();
   await app.onLine(action('choice', 'lin', { caseId: lin.id, index: 0 }));

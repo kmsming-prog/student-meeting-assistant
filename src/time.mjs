@@ -2,6 +2,7 @@ export const ZONE = 'Asia/Taipei';
 export const MINUTE = 60_000;
 export const HOUR = 60 * MINUTE;
 export const DAY = 24 * HOUR;
+export const REBOOK_NOTICE_LEAD = 3 * DAY;
 export const MEETING_LENGTH = 30 * MINUTE;
 const utcOffset = 8 * HOUR;
 const week = 7 * DAY;

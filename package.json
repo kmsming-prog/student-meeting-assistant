@@ -1,6 +1,6 @@
 {
   "name": "research-meeting-assistant",
-  "version": "0.4.8",
+  "version": "0.4.11",
   "private": true,
   "type": "module",
   "engines": { "node": ">=24" },

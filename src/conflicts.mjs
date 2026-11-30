@@ -1,14 +1,16 @@
 import { TEACHER } from './config.mjs';
 import { bookingEventId, bookingIdFromEventId, busyIntervals, MOVE_MARKER } from './google.mjs';
 import { conflictMessage, textMessage } from './line.mjs';
-import { available, DAY, intervalLabel, MEETING_LENGTH, MINUTE, overlaps, timeValue } from './time.mjs';
+import { available, bookingOptions, bookingRange, DAY, intervalLabel, MEETING_LENGTH, MINUTE, overlaps, REBOOK_NOTICE_LEAD, timeValue } from './time.mjs';
 
 const active = "state IN ('pending','review')";
 const idle = "NOT EXISTS(SELECT 1 FROM bookings WHERE reschedule_id=meeting_conflicts.id AND state='applying')";
 const scanGuard = 'EXISTS(SELECT 1 FROM calendar_monitor WHERE id=1 AND enabled=1 AND lease_owner=?)';
+export const rebookingOpensAt = start => start - REBOOK_NOTICE_LEAD;
 export const activeRebooking = "(bookings.reschedule_id IS NULL OR EXISTS(SELECT 1 FROM meeting_conflicts c " +
   "JOIN calendar_monitor monitor ON monitor.id=1 " +
-  "WHERE c.id=bookings.reschedule_id AND c.state='pending' AND monitor.enabled=1))";
+  "WHERE c.id=bookings.reschedule_id AND c.state='pending' AND monitor.enabled=1 " +
+  "AND (c.booking_id IS NULL OR EXISTS(SELECT 1 FROM bookings original WHERE original.id=c.booking_id AND original.state='booked'))))";
 
 function protectedMeeting(event) {
   return !event.etag || !event.start?.dateTime || !event.end?.dateTime || event.recurrence?.length ||
@@ -64,7 +66,8 @@ export class ConflictMonitor {
     const lines = [pending.length ? '待改期的學生晤談' : '目前沒有待改期的學生晤談。'];
     for (const row of pending.slice(0, 10)) {
       const notice = notifications.find(item => item.conflict_id === row.id && item.recipient === row.participant_key);
-      const state = row.state === 'review' ? '請老師協助' : '等候學生重新預約';
+      const deferred = this.now() < rebookingOpensAt(row.original_start);
+      const state = deferred ? '距晤談三天時再通知' : row.state === 'review' ? '請老師協助' : '等候學生重新預約';
       const delivery = !row.reachable ? '學生目前無法接收通知' :
         notice?.state === 'sent' ? '已推播' : notice?.state === 'failed' ? '推播失敗' : '待推播';
       lines.push(row.name + ' ' + intervalLabel(row.original_start, row.original_end) + ' · ' + state + ' · ' + delivery);
@@ -98,7 +101,8 @@ export class ConflictMonitor {
     for (let offset = 0; offset < bookingIds.length; offset += 80) {
       const ids = bookingIds.slice(offset, offset + 80);
       queries.push(this.store.q(`SELECT id,participant_key,COALESCE(display_name,line_display_name) AS name FROM bookings
-        WHERE calendar_id=? AND state='booked' AND reschedule_id IS NULL AND participant_key<>?
+        WHERE calendar_id=? AND (state='booked' OR (state='applying' AND reason='cancel_requested'))
+        AND reschedule_id IS NULL AND participant_key<>?
         AND id IN (${ids.map(() => '?').join(',')})`, this.config.calendarId, TEACHER, ...ids));
     }
     const results = queries.length ? await this.store.db.batch(queries) : [];
@@ -135,21 +139,30 @@ export class ConflictMonitor {
   }
 
   noticeStatements(row, now, owner) {
+    const opensAt = rebookingOpensAt(row.original_start);
+    if (now < opensAt) return [];
     const guard = `EXISTS(SELECT 1 FROM meeting_conflicts c WHERE c.id=? AND c.state=?) AND ${scanGuard}`;
     const reachable = `EXISTS(SELECT 1 FROM participants p JOIN meeting_conflicts c ON c.participant_key=p.key
       WHERE c.id=? AND p.active=1 AND COALESCE(p.line_user_id,p.booking_user_id) IS NOT NULL
       AND (c.booking_id IS NULL OR EXISTS(SELECT 1 FROM bookings original
-        WHERE original.id=c.booking_id AND original.user_id=COALESCE(p.line_user_id,p.booking_user_id))))`;
+        WHERE original.id=c.booking_id AND original.state='booked' AND original.user_id=COALESCE(p.line_user_id,p.booking_user_id))))`;
     const until = Math.min(row.original_start, now + 7 * DAY);
     const kind = row.state === 'pending' ? 'conflict_notice' : 'conflict_notice_review';
-    const student = this.push(kind, row.id, row.participant_key, conflictMessage(row), until);
-    const statements = [this.store.push({ ...student, conflictId: row.id }, now,
-      guard + ' AND ' + reachable, row.id, row.state, owner, row.id)];
+    const statements = [];
+    if (row.reason !== 'no_available_slots') {
+      const noticeKey = row.state === 'pending' ? row.id + ':ready' : row.id;
+      const student = this.push(kind, noticeKey, row.participant_key, conflictMessage(row), until);
+      statements.push(this.store.push({ ...student, conflictId: row.id }, now,
+        guard + ' AND ' + reachable + ` AND NOT EXISTS(SELECT 1 FROM outbox sent
+          WHERE sent.conflict_id=? AND sent.kind=? AND sent.recipient=? AND sent.state='sent' AND sent.updated_at>=?)`,
+        row.id, row.state, owner, row.id, row.id, kind, row.participant_key, opensAt));
+    }
     if (row.state === 'review') {
       const when = intervalLabel(row.original_start, row.original_end) + '（台灣時間）';
       const descriptions = {
         meeting_overlap: '與另一場學生晤談重疊',
         no_reply: '即將開始且改期尚未完成',
+        no_available_slots: '目前沒有可重新預約的時段',
         calendar_special: '和其他行程撞期，事件需要人工處理',
       };
       const reason = descriptions[row.reason];
@@ -166,11 +179,14 @@ export class ConflictMonitor {
       this.config.calendarId).all();
     const existing = new Map(results.map(row => [row.event_id, row]));
     const statements = [];
+    const range = bookingRange(now);
+    const hasRebookingSlot = bookingOptions(range.start, range.end, [...snapshot.busy, ...snapshot.extra], true).length > 0;
     for (const meeting of snapshot.meetings.values()) {
       if (meeting.start < now || meeting.start >= now + 45 * DAY) continue;
       let reason = conflictReason(snapshot, meeting);
       if (!reason) continue;
       if (reason === 'busy_event' && meeting.start - now <= 30 * MINUTE) reason = 'no_reply';
+      if (reason === 'busy_event' && now >= rebookingOpensAt(meeting.start) && !hasRebookingSlot) reason = 'no_available_slots';
       const previous = existing.get(meeting.id);
       existing.delete(meeting.id);
       const same = sameStart(previous ?? {}, meeting);

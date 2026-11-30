@@ -107,6 +107,7 @@ async function admin(request, path, env, ctx) {
   const post = request.method === 'POST';
   if (get && path === '/admin/status') {
     await store.setup(config.keys);
+    await store.prepareBookingTopics();
     return json({ ...await store.runtime(), ...await store.status(now) });
   }
   if (get && path === '/admin/preflight') return json(await app.preflight());
@@ -186,7 +187,7 @@ async function admin(request, path, env, ctx) {
 export default {
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
-    if (path === '/healthz' && request.method === 'GET') return json({ ok: true, version: '0.4.8' });
+    if (path === '/healthz' && request.method === 'GET') return json({ ok: true, version: '0.4.11' });
     try {
       if (path === '/line/webhook' && request.method === 'POST') return await lineWebhook(request, env, ctx);
       if (path === calendarWebhookPath && request.method === 'POST') {

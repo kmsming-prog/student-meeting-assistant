@@ -34,6 +34,7 @@ async function requestJson(fetcher, url, init, operation) {
   try {
     const response = await fetcher(url, { ...init, signal: AbortSignal.timeout(6_000), redirect: 'manual' });
     if (!response.ok) throw new GoogleError(operation, response.status);
+    if (response.status === 204) return;
     return await response.json();
   } catch (error) {
     if (error instanceof GoogleError) throw error;
@@ -168,6 +169,17 @@ export class GoogleCalendar {
     return this.patchTime(calendarId, event, slot, moveId);
   }
 
+  cancelBooking(calendarId, event, bookingId) {
+    if (event.id !== bookingEventId(bookingId) || event.recurringEventId || event.recurrence?.length ||
+        event.status !== 'confirmed' || event.locked || (event.eventType && event.eventType !== 'default') ||
+        event.attendeesOmitted || event.attendees?.some(attendee => !attendee.self) ||
+        event.extendedProperties?.private?.[BOOKING_MARKER] !== bookingId || !event.etag) {
+      throw new Error('refused_booking_event');
+    }
+    const path = '/calendars/' + encodeURIComponent(calendarId) + '/events/' + encodeURIComponent(event.id);
+    return this.call(path + '?sendUpdates=none', 'delete', { method: 'DELETE', etag: event.etag });
+  }
+
   patchTime(calendarId, event, slot, moveId) {
     const path = '/calendars/' + encodeURIComponent(calendarId) + '/events/' + encodeURIComponent(event.id);
     return this.call(path + '?sendUpdates=none&fields=' + encodeURIComponent(fields), 'patch', {
@@ -181,13 +193,15 @@ export class GoogleCalendar {
     });
   }
 
-  createBooking(calendarId, slot, bookingId, summary) {
+  createBooking(calendarId, slot, bookingId, summary, topic) {
     const path = '/calendars/' + encodeURIComponent(calendarId) + '/events';
+    const description = topic?.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
     return this.call(path + '?sendUpdates=none&fields=' + encodeURIComponent(fields), 'insert', {
       method: 'POST',
       body: {
         id: bookingEventId(bookingId),
         summary,
+        ...(description ? { description } : {}),
         location: '老師辦公室',
         start: { dateTime: iso(slot.start), timeZone: ZONE },
         end: { dateTime: iso(slot.end), timeZone: ZONE },

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { GoogleError } from '../src/google.mjs';
+import { bookingEventId, GoogleError } from '../src/google.mjs';
 import { lineAction } from '../src/line.mjs';
 import { installBookingMenu, isMenuImage, publishBookingMenu } from '../src/menu.mjs';
 import { DAY, HOUR, localTime, MEETING_LENGTH, MINUTE } from '../src/time.mjs';
@@ -71,7 +71,7 @@ test('separate booking entry keeps the pilot independent and writes exactly one 
   const { app, action, sqlite, creations, sent, updates } = await fixture({ bound: ['teacher'], enable: false });
   assert.match((await start(app, action, 'stranger')).text, /加入好友/);
   const entry = await app.onLine(action('status', 'teacher'));
-  assert.deepEqual(entry.reply.template.actions[0], { type: 'postback', label: '預約晤談', data: 'rma:book' });
+  assert.deepEqual(entry.reply.template.actions[0], { type: 'postback', label: '預約／取消晤談', data: 'rma:book' });
   const options = await start(app, action, 'teacher');
   assert.equal(bookingCardActions(options).filter(item => item.data.startsWith('rma:book-choice:')).length, 6);
   const row = sqlite.prepare('SELECT * FROM bookings').get();
@@ -295,6 +295,50 @@ test('changed availability prevents extra booking and a lost response reconciles
   });
 });
 
+test('the shared entry asks before cancelling an owned future booking and a lost delete response reconciles once', async () => {
+  const { app, action, sqlite, events, sent, google, setNow } = await fixture();
+  await start(app, action, 'lin');
+  const { id } = sqlite.prepare("SELECT id FROM bookings WHERE state='offered'").get();
+  await app.onLine(action('book-choice', 'lin', { caseId: id, index: 0 }));
+  await app.onLine(action('book-confirm', 'lin', { caseId: id, index: 0 }));
+  await app.bookings.applyOne(id);
+  await app.drain(10);
+  sent.length = 0;
+
+  const booking = sqlite.prepare('SELECT target_start FROM bookings WHERE id=?').get(id);
+  const card = await start(app, action, 'lin');
+  assert.deepEqual(card.template.actions.map(button => button.label), ['確認取消', '保留預約']);
+  assert.ok(events.some(item => item.id === bookingEventId(id)));
+  const parse = (button, userId) => lineAction({
+    type: 'postback', postback: { data: button.data }, source: { type: 'user', userId },
+    timestamp: monday, webhookEventId: 'cancel-button-test',
+  });
+  const [confirm, keep] = card.template.actions;
+  assert.equal((await app.onLine(parse(keep, ids.lin))).reply, '已保留這筆晤談預約。');
+  assert.equal((await app.onLine(parse(confirm, ids.pan))).bookingId, undefined);
+  assert.equal((await app.onLine({ ...parse(confirm, ids.lin), start: booking.target_start + HOUR })).bookingId, undefined);
+  const queued = await Promise.all([app.onLine(parse(confirm, ids.lin)), app.onLine(parse(confirm, ids.lin))]);
+  assert.deepEqual(queued.filter(result => result.bookingId).map(result => result.bookingId), [id]);
+  let deletions = 0;
+  google.cancelBooking = async (calendar, item, bookingId) => {
+    assert.equal(calendar, 'test@example.com');
+    assert.equal(bookingId, id);
+    events.splice(events.findIndex(entry => entry.id === item.id), 1);
+    deletions++;
+    throw new GoogleError('delete');
+  };
+  await app.bookings.applyOne(id);
+  setNow(monday + 2 * MINUTE);
+  await Promise.all([app.bookings.applyOne(id), app.bookings.applyOne(id)]);
+  await app.drain(10);
+  assert.equal(deletions, 1);
+  assert.deepEqual({ ...sqlite.prepare('SELECT state,reason FROM bookings WHERE id=?').get(id) },
+    { state: 'closed', reason: 'cancelled' });
+  assert.deepEqual(sent.map(item => item.to).sort(), [ids.teacher, ids.lin]);
+  assert.ok(sent.every(item => /已取消/.test(item.message.text)));
+  assert.ok(bookingCardActions(await start(app, action, 'lin')).some(button => button.data.startsWith('rma:book-choice:')));
+});
+
 test('rich menu installation attaches booking and registration buttons to active bindings', async () => {
   const { store } = await fixture({ bound: ['teacher'], enable: false });
   const id = 'richmenu-' + 'a'.repeat(32);
@@ -307,8 +351,8 @@ test('rich menu installation attaches booking and registration buttons to active
     async listMenus() { return { richmenus: [] }; },
     async createMenu(menu) {
       assert.equal(menu.chatBarText, '學生晤談');
-      assert.deepEqual(menu.areas[0].action, { type: 'postback', label: '預約晤談', data: 'rma:book' });
-      assert.equal(menu.areas[1].action.data, 'rma:register');
+      assert.deepEqual(menu.areas[0].action, { type: 'postback', label: '預約／取消晤談', data: 'rma:book' });
+      assert.deepEqual(menu.areas[1].action, { type: 'postback', label: '登記姓名', data: 'rma:register' });
       return { richMenuId: id };
     },
     async putMenuImage(menuId, png) { assert.equal(menuId, id); assert.equal(png, image); },
@@ -332,13 +376,19 @@ test('menu upgrade replaces the previous application menu and preserves unrelate
   const prior = 'richmenu-' + '1'.repeat(32);
   const replacement = 'richmenu-' + '2'.repeat(32);
   const custom = 'richmenu-' + '3'.repeat(32);
+  const legacy = 'richmenu-' + '4'.repeat(32);
   const images = new Set();
-  const links = new Map([[ids.teacher, prior], [ids.lin, custom], [ids.stranger, prior]]);
+  const links = new Map([[ids.teacher, prior], [ids.lin, custom], [ids.stranger, legacy]]);
   let defaultId = prior;
   await store.setting('booking_menu', prior).all();
   await store.activateBookingFriend('friend:guest', ids.stranger, monday);
   const line = {
-    async listMenus() { return { richmenus: [] }; },
+    async listMenus() {
+      return { richmenus: [{
+        name: 'Research Meeting Assistant Booking v1', richMenuId: legacy,
+        size: { width: 1200, height: 405 }, areas: [{ action: { data: 'rma:book' } }],
+      }] };
+    },
     async createMenu() { return { richMenuId: replacement }; },
     async putMenuImage(id) { images.add(id); },
     async menuForUser(id) { return links.get(id); },

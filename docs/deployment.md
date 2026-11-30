@@ -32,6 +32,8 @@ npx wrangler@4.167.0 deploy
 
 LINE Webhook 使用 Worker HTTPS 網址加上 `/line/webhook`。在 LINE 後台執行 Verify，再啟用 Use webhook 和 Webhook redelivery。 [Cloudflare Worker Secrets](https://developers.cloudflare.com/workers/configuration/secrets/) · [LINE Webhook 指南](https://developers.line.biz/en/docs/messaging-api/receiving-messages/)
 
+從舊版更新時，在原先的 D1 套用新增的 migration。v0.4.11 增加 `0006_booking_topics.sql`。部署新版後，重新執行下方的 `booking-menu default` 來發布新版 LINE 選單。
+
 ## 3. 老師先試跑
 
 從安全的本機環境設定 `RMA_URL` 與 `RMA_ADMIN_TOKEN`，分別指向自己的 Worker HTTPS 網址和管理 Token。以下指令皆使用帳號持有人自己的部署。
@@ -49,7 +51,9 @@ node scripts/admin.mjs status
 node scripts/admin.mjs booking-menu default
 ```
 
-用測試帳號登記姓名、選取空檔和確認預約。核對日曆寫入、兩人同時選時段時的結果，以及重按確認的結果。測試「以上時間都不行」，確認老師收得到協助通知。
+用測試帳號點「登記姓名」，再從「預約／取消晤談」選取空檔。確認時可直接預約，也可先選填會談主題。核對兩種情況的日曆活動說明、兩人同時選時段及重按確認的結果。
+
+有一筆未開始的 LINE 預約時，再點「預約／取消晤談」，測試保留和確認取消。確認取消後，核對活動已取消、空檔重新開放，並收到通知。另試一次「以上時間都不行」，確認老師收得到協助通知。
 
 ## 4. 確認改期流程後再擴大使用
 
@@ -58,6 +62,6 @@ node scripts/admin.mjs conflicts-enable
 node scripts/admin.mjs conflicts
 ```
 
-在測試日曆新增一個與既有晤談重疊的忙碌活動。核對學生收到的改期提示、重選後的日曆活動和老師端的結果。測試固定晤談時，核對同一週期的其他日期。兩場學生晤談互撞時由老師處理。可用 `conflicts-pause` 暫停監控。
+在測試日曆新增一個與既有晤談重疊的忙碌活動。系統會先記錄撞期，從原晤談前三天起查可改期時段。有空檔會通知學生，無空檔會請老師接手。核對學生重選後的活動和老師端的結果。測試固定晤談時，也核對同一週期的其他日期。兩場學生晤談互撞時由老師處理。可用 `conflicts-pause` 暫停監控。
 
 老師可在 LINE 輸入「待改期」，也可用 `status` 和 `conflicts` 查看管理狀態。主動通知與帳號其他推播共用 LINE 額度，請在開放前確認帳號方案及預估用量。 [LINE Messaging API 訊息計量](https://developers.line.biz/en/docs/messaging-api/pricing/)

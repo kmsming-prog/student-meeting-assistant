@@ -36,6 +36,12 @@ test('Calendar adapter uses scoped service OAuth, expands pages and PATCHes only
     const address = new URL(url);
     calls.push({ address, init });
     assert.equal(init.headers.authorization, 'Bearer local-mock');
+    if (init.method === 'DELETE') {
+      assert.equal(init.headers['if-match'], original.etag);
+      assert.equal(address.pathname.endsWith('/events/' + original.id), true);
+      assert.equal(address.searchParams.get('sendUpdates'), 'none');
+      return new Response(null, { status: 204 });
+    }
     if (init.method === 'PATCH') {
       const body = JSON.parse(init.body);
       const source = address.pathname.endsWith('/events/' + original.id) ? original : expected;
@@ -70,9 +76,12 @@ test('Calendar adapter uses scoped service OAuth, expands pages and PATCHes only
   const extra = await google.moveBooking(profile.calendarId, original,
     { start: thursday, end: thursday + MEETING_LENGTH }, bookingId, 'case-test');
   assert.equal(extra.id, original.id);
+  assert.throws(() => google.cancelBooking(profile.calendarId, { ...original, recurringEventId: 'series-a' }, bookingId),
+    /refused_booking_event/);
+  await google.cancelBooking(profile.calendarId, original, bookingId);
   const watching = await google.watch(profile.calendarId, channel.id, channel.token, channel.address);
   assert.equal(watching.resourceId, 'resource-fixture');
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 7);
 });
 
 test('LINE client recognizes accepted retry without sending a different request', async () => {
@@ -176,6 +185,7 @@ test('signed bookings verify friendship and require the registered name before C
   t.mock.method(Date, 'now', () => monday);
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const { db, sqlite } = database();
+  sqlite.exec('DROP TABLE booking_topics');
   sqlite.prepare('INSERT INTO participants(key,line_user_id,active) VALUES (?,?,1)').run('teacher', ids.teacher);
   sqlite.prepare('INSERT INTO settings(key,value) VALUES (?,?)').run('booking_menu', menuId);
   const guest = ids.stranger;
@@ -269,9 +279,24 @@ test('signed bookings verify friendship and require the registered name before C
   assert.match(selection, /:9$/);
   await tap(selection, 'booking-select');
   assert.match(lastMessage().template.text, /正式名稱/);
-  assert.deepEqual(lastMessage().template.actions.map(action => action.label), ['確認預約', '以上時間都不行']);
+  assert.deepEqual(lastMessage().template.actions.map(action => action.label), ['確認預約', '選填會談主題', '以上時間都不行']);
+  const topicAction = lastMessage().template.actions[1];
+  assert.equal(topicAction.fillInText, '會談主題 ');
+  assert.equal(topicAction.inputOption, 'openKeyboard');
   const confirm = lastMessage().template.actions[0].data;
   assert.match(confirm, /^rma:book-confirm:/);
+  await tap(topicAction.data, 'booking-topic-prompt');
+  assert.match(lastMessage().text, /最多 60 字/);
+  await say('會談主題 外部修改', 'booking-topic-outsider', outsider);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM booking_topics').get().count, 0);
+  await say('會談主題 ' + '長'.repeat(61), 'booking-topic-too-long');
+  assert.match(lastMessage().text, /最多 60 字/);
+  await say('會談主題 非最終主題', 'booking-topic-first');
+  assert.match(lastMessage().template.text, /已填寫會談主題/);
+  await say('會談主題', 'booking-topic-clear');
+  assert.equal(sqlite.prepare('SELECT topic FROM booking_topics').get().topic, null);
+  await say('會談主題 研究進度 <A&B>', 'booking-topic-submitted');
+  assert.equal(lastMessage().template.actions[0].data, confirm);
   await say('預約名稱 其他暱稱', 'booking-alias');
   assert.match(lastMessage().text, /已登記的姓名「正式名稱」/);
   await tap(confirm, 'booking-confirm-outsider', outsider);
@@ -280,6 +305,9 @@ test('signed bookings verify friendship and require the registered name before C
   await tap(confirm, 'booking-confirm-redelivery');
   assert.equal(inserted.length, 1);
   assert.equal(inserted[0].summary, '學生晤談－正式名稱');
+  assert.equal(inserted[0].description, '研究進度 &lt;A&amp;B&gt;');
+  await say('會談主題 預約完成後的內容', 'booking-topic-after-confirm');
+  assert.equal(sqlite.prepare('SELECT topic FROM booking_topics').get().topic, '研究進度 <A&B>');
   assert.equal(Date.parse(inserted[0].start.dateTime), Date.parse('2026-11-26T12:30:00+08:00'));
   assert.equal(messages.filter(message => message.to === ids.teacher).length, 1);
   assert.equal(messages.filter(message => message.to === guest).length, 1);

@@ -7,7 +7,7 @@ import { HOUR, iso, timeValue } from '../src/time.mjs';
 import { sha256 } from '../src/security.mjs';
 import { bookingEventId, BOOKING_MARKER, GoogleError, MOVE_MARKER } from '../src/google.mjs';
 
-export const migration = ['0001_initial.sql', '0002_bookings.sql', '0003_friend_booking.sql', '0004_calendar_conflicts.sql', '0005_booking_names.sql']
+export const migration = ['0001_initial.sql', '0002_bookings.sql', '0003_friend_booking.sql', '0004_calendar_conflicts.sql', '0005_booking_names.sql', '0006_booking_topics.sql']
   .map(filename => readFileSync(new URL('../migrations/' + filename, import.meta.url), 'utf8')).join('\n');
 
 export function database() {
@@ -112,14 +112,14 @@ export async function fixture({ events = sampleEvents(), bound = ['teacher', 'li
       if (item.id !== bookingEventId(bookingId)) throw new Error('refused_booking_event');
       return this.move(calendarId, item, slot, marker);
     },
-    async createBooking(calendarId, slot, bookingId, summary) {
+    async createBooking(calendarId, slot, bookingId, summary, topic) {
       const id = bookingEventId(bookingId);
       if (events.some(item => item.id === id)) throw new GoogleError('insert', 409);
       const created = event(id, slot.start, slot.end, {
         summary, extendedProperties: { private: { [BOOKING_MARKER]: bookingId } },
       });
       events.push(created);
-      creations.push({ calendarId, bookingId, slot, summary });
+      creations.push({ calendarId, bookingId, slot, summary, ...(topic ? { topic } : {}) });
       return structuredClone(created);
     },
   };

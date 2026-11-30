@@ -1,9 +1,9 @@
 import { TEACHER } from './config.mjs';
 import { BookingFlow } from './bookings.mjs';
 import { CalendarWatch } from './calendar-watch.mjs';
-import { ConflictMonitor } from './conflicts.mjs';
+import { ConflictMonitor, rebookingOpensAt } from './conflicts.mjs';
 import { busyIntervals, GoogleError, MOVE_MARKER } from './google.mjs';
-import { bookingEntryMessage, confirmationMessage, LineError, lineTestMessage, noSuitableTimeReply, proposalMessage, textMessage } from './line.mjs';
+import { bookingEntryMessage, confirmationMessage, LineError, lineTestMessage, noSuitableTimeReply, proposalMessage, registrationButton, textMessage } from './line.mjs';
 import { RegistrationFlow } from './registration.mjs';
 import { randomCode, sha256 } from './security.mjs';
 import { available, candidateOptions, DAY, HOUR, intervalLabel, isBackupSlot, localDay, localTime, MEETING_LENGTH, MINUTE, timeValue, weekday } from './time.mjs';
@@ -152,7 +152,7 @@ export class MeetingAssistant {
   async scan() {
     const now = this.now();
     try {
-      const rows = await this.discover(now);
+      const rows = (await this.discover(now)).filter(({ row }) => now >= rebookingOpensAt(row.original_start));
       return await this.store.recordScan(rows, now);
     } catch (error) {
       const reason = safeError(error);
@@ -209,6 +209,9 @@ export class MeetingAssistant {
     if (action.timestamp < now - DAY || action.timestamp > now + 5 * MINUTE) return {};
     if (action.type === 'book-choice') return this.bookings.choose(action);
     if (action.type === 'book-confirm') return this.bookings.confirm(action);
+    if (action.type === 'book-cancel' || action.type === 'book-keep') return this.bookings.cancel(action);
+    if (action.type === 'book-topic') return this.bookings.topicPrompt(action);
+    if (action.type === 'book-topic-text') return this.bookings.saveTopic(action);
     if (action.type === 'book-decline') return this.bookings.decline(action);
     if (action.type === 'register' || action.type === 'registration-submit' || action.type === 'registration-prompt') {
       return this.registration.handle(action, now);
@@ -233,7 +236,7 @@ export class MeetingAssistant {
       const registeredName = selected?.active ? null : await this.store.bookingNameByLine(action.userId);
       const registered = selected?.active || registeredName;
       const text = registered ? this.registration.registeredMessage(selected?.key, registeredName) :
-        '第一次預約請先選「學生身分登記」並填寫姓名。';
+        '第一次預約請先點「' + registrationButton.label + '」。';
       return { reply: bookingEntryMessage(text, !registered) };
     }
     if (action.type === 'conflict-status') {

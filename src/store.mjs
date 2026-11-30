@@ -1,4 +1,4 @@
-import { DAY, HOUR, MINUTE, monthRange } from './time.mjs';
+import { DAY, HOUR, MINUTE, monthRange, REBOOK_NOTICE_LEAD } from './time.mjs';
 import { TEACHER } from './config.mjs';
 
 const enabled = "(SELECT value FROM settings WHERE key='automation') = 'on'";
@@ -6,6 +6,7 @@ const d1Changes = result => result.meta.changes > 0;
 const leaseTime = 2 * MINUTE;
 const retryWindow = 23 * HOUR;
 const pushCap = 180;
+const topicSchemaReady = new WeakSet();
 
 export class Store {
   constructor(database) {
@@ -15,6 +16,16 @@ export class Store {
   q(sql, ...args) {
     const statement = this.db.prepare(sql);
     return args.length ? statement.bind(...args) : statement;
+  }
+
+  async prepareBookingTopics() {
+    if (topicSchemaReady.has(this.db)) return;
+    await this.q(`CREATE TABLE IF NOT EXISTS booking_topics (
+      booking_id TEXT PRIMARY KEY REFERENCES bookings(id),
+      topic TEXT CHECK (topic IS NULL OR length(topic) BETWEEN 1 AND 60),
+      updated_at INTEGER NOT NULL
+    )`).all();
+    topicSchemaReady.add(this.db);
   }
 
   async setup(keys) {
@@ -294,10 +305,15 @@ export class Store {
             WHERE c.id=o.conflict_id AND monitor.enabled=1
             AND c.state=CASE o.kind WHEN 'conflict_notice' THEN 'pending'
               WHEN 'conflict_cleared' THEN 'cleared' ELSE 'review' END
+            AND (o.kind='conflict_cleared' OR c.original_start<=?)
+            AND (o.kind<>'conflict_notice' OR o.id='conflict_notice:'||c.id||':ready:'||o.recipient)
+            AND (o.kind<>'conflict_notice_review' OR c.reason<>'no_available_slots')
             AND (o.recipient='teacher' OR c.booking_id IS NULL OR EXISTS(SELECT 1 FROM bookings original
-              WHERE original.id=c.booking_id AND original.user_id=COALESCE(recipient.line_user_id,recipient.booking_user_id)))))
+              WHERE original.id=c.booking_id AND original.state='booked'
+              AND original.user_id=COALESCE(recipient.line_user_id,recipient.booking_user_id)))))
         ORDER BY (o.kind='offer'),o.next_at,o.id LIMIT 1) RETURNING *`,
-    crypto.randomUUID(), now + leaseTime, now, now, now, now, now - retryWindow, monthStart, monthEnd, pushCap, now).first();
+    crypto.randomUUID(), now + leaseTime, now, now, now, now, now - retryWindow, monthStart, monthEnd, pushCap, now,
+    now + REBOOK_NOTICE_LEAD).first();
   }
 
   async finishPush(row, state, reason, now) {

@@ -34,13 +34,14 @@ async function confirmBooking(context, person) {
 
 test('adding, moving and deleting a busy event updates each affected student and deduplicates repeated scans', async () => {
   const context = await fixture({ events: regularMeetings(), enable: false });
-  const { app, action, events, sent, updates, creations, sqlite } = context;
+  const { app, action, events, sent, updates, creations, sqlite, setNow } = context;
   await app.conflicts.setEnabled(true);
   await app.conflicts.run();
   assert.equal((await app.conflicts.status()).cases.length, 0);
 
   const admin = event('administrative', wednesday + 5 * MINUTE, friday + 10 * MINUTE);
   events.push(admin);
+  setNow(friday - 3 * DAY);
   await Promise.all([scan(app), scan(app), scan(app)]);
   await app.drain(10);
   const open = await app.conflicts.status();
@@ -74,6 +75,57 @@ test('adding, moving and deleting a busy event updates each affected student and
   assert.equal(cleared.notifications.filter(row => row.kind === 'conflict_notice').length, 2);
   assert.equal(cleared.notifications.filter(row => row.kind === 'conflict_cleared').length, 2);
   assert.equal(updates.length + creations.length, 0);
+});
+
+test('a distant conflict is recorded early and sends one actionable reminder three days before, even after a legacy push', async () => {
+  const [meeting] = regularMeetings();
+  const original = wednesday + 21 * DAY;
+  meeting.start.dateTime = iso(original);
+  meeting.end.dateTime = iso(original + MEETING_LENGTH);
+  const context = await fixture({ events: [meeting, event('busy', original, original + MEETING_LENGTH)], enable: false });
+  const { app, sent, setNow, sqlite } = context;
+  await app.conflicts.setEnabled(true);
+  await app.conflicts.run();
+  const [conflict] = (await app.conflicts.status()).cases;
+  assert.equal(conflict.state, 'pending');
+  assert.match((await openBooking(context, 'lin', conflict.id)).text, /屆時請再點/);
+  await app.drain();
+  assert.deepEqual(sent, []);
+  const legacy = app.push('conflict_notice', conflict.id, 'lin', { type: 'text', text: '舊版通知' }, original);
+  await app.store.push({ ...legacy, conflictId: conflict.id }, monday).all();
+  sqlite.prepare("UPDATE outbox SET state='sent' WHERE id=?").run(legacy.id);
+
+  setNow(original - 3 * DAY - 1);
+  await scan(app);
+  await app.drain();
+  assert.deepEqual(sent, []);
+  setNow(original - 3 * DAY);
+  await scan(app);
+  await app.drain();
+  await scan(app);
+  await app.drain();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].message.template.actions[0].data, 'rma:rebook:' + conflict.id);
+  const fresh = await openBooking(context, 'lin', conflict.id);
+  assert.ok(fresh.template.actions.some(button => button.data.startsWith('rma:book-choice:')));
+});
+
+test('no open rebooking slots alert the teacher, and later availability makes the student reminder actionable', async () => {
+  const [meeting] = regularMeetings();
+  const block = event('blocked-week', monday, monday + 9 * DAY);
+  const context = await fixture({ events: [meeting, block], enable: false });
+  const { app, events, sent } = context;
+  await app.conflicts.setEnabled(true);
+  await app.conflicts.run();
+  await app.drain(10);
+  assert.deepEqual(sent.map(item => item.to), [ids.teacher]);
+  assert.equal((await app.conflicts.status()).cases[0].reason, 'no_available_slots');
+  block.end.dateTime = iso(wednesday + MEETING_LENGTH);
+  await scan(app);
+  await app.drain(10);
+  assert.ok(events.includes(meeting));
+  assert.deepEqual(sent.map(item => item.to), [ids.teacher, ids.lin]);
+  assert.equal(sent[1].message.template.actions[0].label, '重新預約');
 });
 
 test('confirmed rebooking moves the original recurring instance and LINE booking without creating replacements', async () => {
