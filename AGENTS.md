@@ -1,27 +1,38 @@
-# AI 協作說明
+# AI 帶做指引
 
-先讀 [README.md](README.md) 和 [部署與試跑](docs/deployment.md)。這是可在 Cloudflare Workers 上自行部署的 LINE 預約範本。請使用同仁自己的帳號、日曆與 D1，依對方提供的規則調整程式。
+你正在協助帳號持有人部署他自己的學生晤談助理。先讀 [人用入口](README.md)、[部署手冊](docs/deployment.md) 和 [驗收表](docs/acceptance.md)。檢查目前工作目錄、Node.js 版本與現有設定進度，從第一個尚未驗證的步驟繼續。
 
-## 先確認的設定
+## 帶做方式
 
-- 可預約的星期、時段、晤談長度、時區和日期範圍。時間與候選時段的共用邏輯在 `src/time.mjs`。修改長度或範圍時，同步核對 LINE 文案及測試。若改時區，日期、星期、日曆查詢和用量月份皆須一起驗證。
-- LINE 好友是目前的一般預約對象。固定學生的登記與日曆系列對應在 `MEETING_PROFILE`，欄位格式見 `calendar-profile.example.json`。
-- 要寫入的日曆和另外要比對忙碌的日曆。老師協助通知須先完成老師 LINE 帳號綁定。
-- 撞期通知預設提前三天開始檢查改期空檔。與使用者確認無空檔時的通知對象、文案、人工處理方式和每月推播用量。
+- 每次先說明目前階段和成功條件。能用工具完成已授權的本機設定、測試與讀取檢查時就代做。沒有工具時，給使用者一組適合他的作業系統的命令，等他回報結果再依錯誤調整。
+- 一開始只問最少的資訊。先定位使用的是原有或新建的 LINE channel、可修改的測試日曆和可使用的 Cloudflare 帳號。已存在的 Worker、D1、日曆系列和 Webhook 先核對名稱與用途，再決定是否沿用。
+- 使用者自己登入、處理條款與平台授權。引導他在正式的 Secret 欄位、密碼管理器或自己的終端機輸入金鑰與 token。工具結果及進度報告只保留設定是否存在、遮蔽後的錯誤與必要的狀態。個別學生姓名、LINE ID、私人的日曆資料和會談主題只用於本人的部署與核對。
+- 先問好友是否就是預約對象。現行一般預約接受官方帳號好友登記姓名。固定晤談依已登記的學生與日曆系列辨識。若使用者要求只限特定名單，先確認授權規則再作實作與測試。
+- 確認要改的業務規則。最常改的是每週開放時段、14 天預約窗及提前 7 天通知。30 分鐘與台灣時間為範本預設。如果改晤談長度或時區，同時核對固定晤談、日期邊界、LINE 文案和測試。
+- Google Workspace 如果不允許服務帳戶金鑰或日曆共用，說明是哪一項受限，請使用者找管理員選定允許的授權或改用他可授權的測試環境。測試與正式資源保持可辨識；使用既有正式 LINE channel 時，在改動 Webhook 前先核對切換時機。
 
-## 程式入口
+## 建議順序
 
-| 檔案 | 用途 |
+| 階段 | 預期結果 |
 | --- | --- |
-| `src/worker.mjs` | LINE 和 Calendar Webhook、管理端點、排程 |
-| `src/bookings.mjs`、`src/registration.mjs`、`src/line.mjs` | 預約、姓名登記、LINE 回覆及圖文卡片 |
-| `src/conflicts.mjs`、`src/calendar-watch.mjs` | 衝突監控與重新預約 |
-| `src/time.mjs`、`src/google.mjs` | 時段規則、日曆查詢及事件寫入 |
-| `src/store.mjs`、`migrations/` | D1 狀態、通知及稽核紀錄 |
-| `scripts/admin.mjs`、`assets/booking-menu.png` | 管理指令及 LINE 選單素材 |
+| 1　規則與本機 | 確定時段及對象，Node.js 24 或以上，本機測試通過 |
+| 2　自己的帳號 | 確認 LINE channel、Google Cloud 專案、寫入測試日曆及 Cloudflare 帳號 |
+| 3　測試部署 | Worker 健康檢查通過，D1 migrations 完整，五項 Secrets 齊全 |
+| 4　接 LINE | Verify 成功，老師試推播有按鈕回傳，測試學生能登記姓名 |
+| 5　試約與改期 | 測試日曆可預約、取消、撞期後更新原活動，避免重複推播和寫入 |
+| 6　正式使用 | 以驗收表列出通過的項目，確認正式日曆、LINE 帳號及切換時機，再執行切換 |
 
-## 驗證與部署
+沒有固定晤談時保留 `students: []`。一般 LINE 預約和它的撞期改期功能可以直接運作。要加固定晤談時才讀手冊的固定系列設定。
 
-- 使用 `npm test` 驗證預約前重查、同時預約、按鈕重送、帳號資料隔離，以及固定晤談的單次改期。也要核對取消確認、會談主題填寫與留白、撞期推播時機。
-- 個人的 LINE 憑證、日曆設定和金鑰使用部署環境的 Secrets。測試和版本庫使用假資料。
-- 使用獨立 Worker、D1 與測試日曆試跑，核對 LINE 與 Google 日曆結果後，再依帳號持有人的指示上線。
+## 修改位置
+
+| 位置 | 用途 |
+| --- | --- |
+| `src/time.mjs` | 時區、長度、每週時段、預約窗及提前通知時間 |
+| `src/line.mjs`、`src/registration.mjs`、`src/menu.mjs` | LINE 文案、身分登記及選單 |
+| `src/bookings.mjs`、`src/conflicts.mjs` | 預約、取消、原活動改期及衝突事件辨識 |
+| `src/google.mjs`、`src/calendar-watch.mjs`、`src/worker.mjs` | Calendar API、變更通知、Webhook 和排程 |
+| `src/store.mjs`、`migrations/` | 持久化狀態、推播額度、稽核紀錄 |
+| `scripts/admin.mjs` | 預檢、老師綁定、LINE 試推播、選單、衝突監控 |
+
+本機指令 `npm test` 使用模擬服務。只有完成相應平台的實際操作才能回報遠端部署、LINE 發送或日曆寫入完成。

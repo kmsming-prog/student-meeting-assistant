@@ -12,7 +12,7 @@ export function configuration(env) {
   if (typeof calendarId !== 'string' || !idPattern.test(calendarId) || calendarId === 'primary' ||
       !Array.isArray(busyCalendarIds) || busyCalendarIds.length > 20 ||
       busyCalendarIds.some(id => typeof id !== 'string' || !idPattern.test(id) || id === 'primary' || id === calendarId) ||
-      !Array.isArray(students) || students.length < 1 || students.length > 12) {
+      !Array.isArray(students) || students.length > 12) {
     throw new Error('invalid_meeting_profile');
   }
   const keys = new Set([TEACHER]);

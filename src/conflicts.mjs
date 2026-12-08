@@ -1,6 +1,7 @@
 import { TEACHER } from './config.mjs';
 import { bookingEventId, bookingIdFromEventId, busyIntervals, MOVE_MARKER } from './google.mjs';
 import { conflictMessage, textMessage } from './line.mjs';
+import { conflictNeedsManualContact, conflictStudentReachable } from './store.mjs';
 import { available, bookingOptions, bookingRange, DAY, intervalLabel, MEETING_LENGTH, MINUTE, overlaps, REBOOK_NOTICE_LEAD, timeValue } from './time.mjs';
 
 const active = "state IN ('pending','review')";
@@ -66,9 +67,10 @@ export class ConflictMonitor {
     const lines = [pending.length ? '待改期的學生晤談' : '目前沒有待改期的學生晤談。'];
     for (const row of pending.slice(0, 10)) {
       const notice = notifications.find(item => item.conflict_id === row.id && item.recipient === row.participant_key);
+      const fallback = notifications.some(item => item.conflict_id === row.id && item.kind === 'conflict_unreachable' && item.state === 'sent');
       const deferred = this.now() < rebookingOpensAt(row.original_start);
-      const state = deferred ? '距晤談三天時再通知' : row.state === 'review' ? '請老師協助' : '等候學生重新預約';
-      const delivery = !row.reachable ? '學生目前無法接收通知' :
+      const state = deferred ? '距晤談一週時再通知' : row.state === 'review' ? '請老師協助' : '等候學生重新預約';
+      const delivery = !row.reachable ? (fallback ? '學生無法接收 LINE，已通知老師協助' : '學生目前無法接收通知') :
         notice?.state === 'sent' ? '已推播' : notice?.state === 'failed' ? '推播失敗' : '待推播';
       lines.push(row.name + ' ' + intervalLabel(row.original_start, row.original_end) + ' · ' + state + ' · ' + delivery);
     }
@@ -142,10 +144,7 @@ export class ConflictMonitor {
     const opensAt = rebookingOpensAt(row.original_start);
     if (now < opensAt) return [];
     const guard = `EXISTS(SELECT 1 FROM meeting_conflicts c WHERE c.id=? AND c.state=?) AND ${scanGuard}`;
-    const reachable = `EXISTS(SELECT 1 FROM participants p JOIN meeting_conflicts c ON c.participant_key=p.key
-      WHERE c.id=? AND p.active=1 AND COALESCE(p.line_user_id,p.booking_user_id) IS NOT NULL
-      AND (c.booking_id IS NULL OR EXISTS(SELECT 1 FROM bookings original
-        WHERE original.id=c.booking_id AND original.state='booked' AND original.user_id=COALESCE(p.line_user_id,p.booking_user_id))))`;
+    const reachable = `EXISTS(SELECT 1 FROM meeting_conflicts c WHERE c.id=? AND (${conflictStudentReachable}))`;
     const until = Math.min(row.original_start, now + 7 * DAY);
     const kind = row.state === 'pending' ? 'conflict_notice' : 'conflict_notice_review';
     const statements = [];
@@ -169,6 +168,13 @@ export class ConflictMonitor {
       const teacher = this.push('conflict_review', row.id, TEACHER,
         textMessage(row.name + ' 原訂 ' + when + ' 的學生晤談' + reason + '。請協助確認安排。'), until);
       statements.push(this.store.push({ ...teacher, conflictId: row.id }, now, guard, row.id, row.state, owner));
+    } else {
+      const when = intervalLabel(row.original_start, row.original_end) + '（台灣時間）';
+      const fallback = this.push('conflict_unreachable', row.id, TEACHER,
+        textMessage(row.name + ' 原訂 ' + when + ' 的學生晤談有撞期。目前無法透過 LINE 通知學生，請協助聯絡。'), until);
+      statements.push(this.store.push({ ...fallback, conflictId: row.id }, now,
+        guard + ` AND EXISTS(SELECT 1 FROM meeting_conflicts c WHERE c.id=? AND (${conflictNeedsManualContact}))`,
+        row.id, row.state, owner, row.id));
     }
     return statements;
   }
@@ -242,13 +248,19 @@ export class ConflictMonitor {
     }
   }
 
-  async rebooking(id, userId) {
+  async rebooking(userId, id = null) {
+    const now = this.now();
+    const match = id ? 'c.id=?' : `c.original_start<=? AND EXISTS(SELECT 1 FROM outbox notice
+      WHERE notice.conflict_id=c.id AND notice.recipient=c.participant_key
+      AND notice.destination=COALESCE(p.line_user_id,p.booking_user_id)
+      AND notice.kind='conflict_notice' AND notice.state='sent')`;
     return this.store.q(`SELECT c.* FROM meeting_conflicts c JOIN participants p ON p.key=c.participant_key
       JOIN calendar_monitor monitor ON monitor.id=1
-      WHERE c.id=? AND c.calendar_id=? AND c.state='pending' AND c.original_start>? AND monitor.enabled=1
+      WHERE ${match} AND c.calendar_id=? AND c.state='pending' AND c.original_start>? AND monitor.enabled=1
       AND p.active=1 AND COALESCE(p.line_user_id,p.booking_user_id)=?
-      AND (c.booking_id IS NULL OR EXISTS(SELECT 1 FROM bookings b WHERE b.id=c.booking_id AND b.user_id=? AND b.state='booked'))`,
-    id, this.config.calendarId, this.now(), userId, userId).first();
+      AND (c.booking_id IS NULL OR EXISTS(SELECT 1 FROM bookings b WHERE b.id=c.booking_id AND b.user_id=? AND b.state='booked'))
+      ORDER BY c.original_start,c.id LIMIT 1`,
+    id ?? now + REBOOK_NOTICE_LEAD, this.config.calendarId, now, userId, userId).first();
   }
 
   async validate(conflict, event, target, now) {

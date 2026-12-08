@@ -187,7 +187,7 @@ async function admin(request, path, env, ctx) {
 export default {
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
-    if (path === '/healthz' && request.method === 'GET') return json({ ok: true, version: '0.4.11' });
+    if (path === '/healthz' && request.method === 'GET') return json({ ok: true, version: '0.4.14' });
     try {
       if (path === '/line/webhook' && request.method === 'POST') return await lineWebhook(request, env, ctx);
       if (path === calendarWebhookPath && request.method === 'POST') {

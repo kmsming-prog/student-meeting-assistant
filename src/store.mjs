@@ -8,6 +8,17 @@ const retryWindow = 23 * HOUR;
 const pushCap = 180;
 const topicSchemaReady = new WeakSet();
 
+export const conflictStudentReachable = `EXISTS(SELECT 1 FROM participants student
+  WHERE student.key=c.participant_key AND student.active=1 AND COALESCE(student.line_user_id,student.booking_user_id) IS NOT NULL
+  AND (c.booking_id IS NULL OR EXISTS(SELECT 1 FROM bookings original
+    WHERE original.id=c.booking_id AND original.state='booked'
+    AND original.user_id=COALESCE(student.line_user_id,student.booking_user_id))))`;
+export const conflictNeedsManualContact = `NOT (${conflictStudentReachable})
+  AND (c.booking_id IS NULL OR EXISTS(SELECT 1 FROM bookings original WHERE original.id=c.booking_id AND original.state='booked'))
+  AND NOT EXISTS(SELECT 1 FROM outbox sent
+    WHERE sent.conflict_id=c.id AND sent.recipient=c.participant_key AND sent.state='sent'
+    AND sent.kind IN ('conflict_notice','conflict_notice_review') AND sent.updated_at>=c.original_start-${REBOOK_NOTICE_LEAD})`;
+
 export class Store {
   constructor(database) {
     this.db = database;
@@ -299,15 +310,17 @@ export class Store {
         AND (o.first_attempt_at>? OR (o.first_attempt_at IS NULL AND
           (SELECT COUNT(*) FROM outbox WHERE first_attempt_at>=? AND first_attempt_at<?) < ?))
         AND (o.kind<>'offer' OR (${enabled} AND EXISTS(SELECT 1 FROM cases c WHERE c.id=o.case_id AND c.state='offered' AND c.deadline>?)))
-        AND (o.kind NOT IN ('conflict_notice','conflict_notice_review','conflict_review','conflict_cleared') OR
+        AND (o.kind NOT IN ('conflict_notice','conflict_notice_review','conflict_review','conflict_unreachable','conflict_cleared') OR
           EXISTS(SELECT 1 FROM meeting_conflicts c JOIN calendar_monitor monitor ON monitor.id=1
             JOIN participants recipient ON recipient.key=o.recipient
             WHERE c.id=o.conflict_id AND monitor.enabled=1
             AND c.state=CASE o.kind WHEN 'conflict_notice' THEN 'pending'
+              WHEN 'conflict_unreachable' THEN 'pending'
               WHEN 'conflict_cleared' THEN 'cleared' ELSE 'review' END
             AND (o.kind='conflict_cleared' OR c.original_start<=?)
             AND (o.kind<>'conflict_notice' OR o.id='conflict_notice:'||c.id||':ready:'||o.recipient)
             AND (o.kind<>'conflict_notice_review' OR c.reason<>'no_available_slots')
+            AND (o.kind<>'conflict_unreachable' OR (${conflictNeedsManualContact}))
             AND (o.recipient='teacher' OR c.booking_id IS NULL OR EXISTS(SELECT 1 FROM bookings original
               WHERE original.id=c.booking_id AND original.state='booked'
               AND original.user_id=COALESCE(recipient.line_user_id,recipient.booking_user_id)))))

@@ -2,7 +2,8 @@ export const ZONE = 'Asia/Taipei';
 export const MINUTE = 60_000;
 export const HOUR = 60 * MINUTE;
 export const DAY = 24 * HOUR;
-export const REBOOK_NOTICE_LEAD = 3 * DAY;
+export const BOOKING_DAYS = 14;
+export const REBOOK_NOTICE_LEAD = 7 * DAY;
 export const MEETING_LENGTH = 30 * MINUTE;
 const utcOffset = 8 * HOUR;
 const week = 7 * DAY;
@@ -42,7 +43,7 @@ function midnight(ms) {
 
 export function bookingRange(now) {
   const start = midnight(now) + DAY;
-  return { start, end: start + week };
+  return { start, end: start + BOOKING_DAYS * DAY };
 }
 
 function minuteOfDay(hhmm) {

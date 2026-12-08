@@ -9,6 +9,7 @@ import { available, bookingOptions, bookingRange, DAY, HOUR, intervalLabel, isBa
 const unready = '行事曆目前無法提供可預約時段。請稍後再試或聯絡老師。';
 const expired = '這個預約選項已失效，請重新點選「' + bookingButton.label + '」。';
 const pending = '已收到預約確認，正在檢查行事曆。完成後會用 LINE 通知。';
+const rebookingPending = '已收到改期確認，正在檢查行事曆。完成後會用 LINE 通知。';
 const cancelling = '已收到取消確認，處理結果會用 LINE 通知。';
 const friendPrefix = 'friend:';
 const nameLimit = 30;
@@ -87,13 +88,27 @@ export class BookingFlow {
     action.caseId, action.userId, now, now + REBOOK_NOTICE_LEAD).first();
   }
 
+  async offerForSelection(action, now) {
+    const offer = await this.offered(action, now);
+    if (!offer || !usesStudentName(offer)) return offer;
+    const conflict = await this.conflicts.rebooking(action.userId);
+    if (!conflict) return offer;
+    // A previously issued booking card can still be used after a conflict notice arrives.
+    await this.store.q(`UPDATE OR IGNORE bookings SET reschedule_id=?,participant_key=?,display_name=?,updated_at=?
+      WHERE id=? AND user_id=? AND state='offered' AND deadline>? AND reschedule_id IS NULL AND ${permitted}
+      AND EXISTS(SELECT 1 FROM meeting_conflicts WHERE id=? AND state='pending')`,
+    conflict.id, conflict.participant_key, conflict.name, now, offer.id, action.userId, now, conflict.id).all();
+    const updated = await this.offered(action, now);
+    return updated?.reschedule_id ? updated : null;
+  }
+
   async registrationReply(userId) {
     const name = await this.studentName(userId);
     return name ? '預約會使用你已登記的姓名「' + name + '」。' : registrationNameMessage();
   }
 
   async offer(userId, key, requestedAt = this.now(), conflictId = null) {
-    const conflict = conflictId ? await this.conflicts.rebooking(conflictId, userId) : null;
+    const conflict = key === TEACHER && !conflictId ? null : await this.conflicts.rebooking(userId, conflictId);
     if (conflictId && !conflict) return textMessage('這筆改期目前無法辦理。請查看最新通知或聯絡老師。');
     if (conflict && this.now() < rebookingOpensAt(conflict.original_start)) {
       return textMessage('這筆晤談將在 ' + label(rebookingOpensAt(conflict.original_start)) +
@@ -109,6 +124,7 @@ export class BookingFlow {
     const now = this.now();
     if (conflict) {
       key = conflict.participant_key;
+      conflictId = conflict.id;
     } else if (key !== TEACHER && !this.names.has(key)) {
       key = friendPrefix + await sha256(userId);
       await this.store.activateBookingFriend(key, userId, requestedAt);
@@ -132,10 +148,10 @@ export class BookingFlow {
     try {
       options = bookingOptions(range.start, range.end, await this.busy(range.start, range.end), Boolean(conflict));
     } catch {
-      return reusable ? bookingMessage(existing) : textMessage(unready);
+      return reusable ? bookingMessage(existing, 0, conflict) : textMessage(unready);
     }
     const offeredOptions = JSON.stringify(options);
-    if (reusable && existing.options === offeredOptions) return bookingMessage(existing);
+    if (reusable && existing.options === offeredOptions) return bookingMessage(existing, 0, conflict);
     if (existing) {
       const reason = existing.reschedule_id !== conflictId ? 'new_booking_request' :
         reusable ? 'booking_options_changed' : 'booking_window_changed';
@@ -161,7 +177,7 @@ export class BookingFlow {
     ]);
     const row = await this.open(userId, now);
     return row?.state === 'offered' && row.reschedule_id === conflictId
-      ? bookingMessage(row) : textMessage(row?.state === 'applying' ? pending : expired);
+      ? bookingMessage(row, 0, conflict) : textMessage(row?.state === 'applying' ? pending : expired);
   }
 
   async page(action) {
@@ -175,7 +191,7 @@ export class BookingFlow {
 
   async choose(action) {
     const now = this.now();
-    const offer = await this.offered(action, now);
+    const offer = await this.offerForSelection(action, now);
     if (!offer) return { reply: expired };
     const needsName = usesStudentName(offer);
     const registeredName = needsName ? await this.studentName(action.userId) : null;
@@ -246,7 +262,7 @@ export class BookingFlow {
 
   async confirm(action) {
     const now = this.now();
-    const offer = await this.offered(action, now);
+    const offer = await this.offerForSelection(action, now);
     if (!offer) return { reply: expired };
     const needsName = usesStudentName(offer);
     const registeredName = needsName ? await this.studentName(action.userId) : null;
@@ -272,7 +288,7 @@ export class BookingFlow {
       endPath, startPath, endPath, startPath),
       this.store.q("INSERT INTO audit(at,action,case_id) SELECT ?,'booking_confirmed',? WHERE changes()=1", now, action.caseId),
     ]);
-    if (updated.results[0]) return { bookingId: action.caseId, reply: pending };
+    if (updated.results[0]) return { bookingId: action.caseId, reply: offer.reschedule_id ? rebookingPending : pending };
     return { reply: '這個時段目前無法確認。請選其他時段，或重新點「' + bookingButton.label + '」。' };
   }
 

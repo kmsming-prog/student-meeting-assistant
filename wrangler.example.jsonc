@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "research-meeting-assistant",
+  "name": "student-meeting-assistant-test",
   "main": "src/worker.mjs",
   "compatibility_date": "2026-06-01",
   "workers_dev": true,
@@ -10,6 +10,7 @@
   "d1_databases": [
     {
       "binding": "DB",
+      "database_name": "student-meeting-assistant-test",
       "database_id": "D1_DATABASE_ID"
     }
   ],

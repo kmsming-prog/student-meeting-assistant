@@ -1,0 +1,13 @@
+{
+  "calendarId": "TEST_CALENDAR_ID@group.calendar.google.com",
+  "busyCalendarIds": [],
+  "students": [
+    {
+      "key": "student_a",
+      "name": "範例學生甲",
+      "seriesId": "EXAMPLE_RECURRING_EVENT_ID",
+      "weekday": 3,
+      "start": "09:00"
+    }
+  ]
+}

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { bookingEventId, BOOKING_MARKER, GoogleError } from '../src/google.mjs';
 import { lineAction } from '../src/line.mjs';
 import { DAY, HOUR, iso, MEETING_LENGTH, MINUTE } from '../src/time.mjs';
-import { event, fixture, friday, ids, monday, sampleEvents, wednesday } from './helper.mjs';
+import { event, fixture, friday, ids, monday, profile, sampleEvents, wednesday } from './helper.mjs';
 
 function regularMeetings() {
   const meetings = sampleEvents().slice(0, 2);
@@ -77,7 +77,7 @@ test('adding, moving and deleting a busy event updates each affected student and
   assert.equal(updates.length + creations.length, 0);
 });
 
-test('a distant conflict is recorded early and sends one actionable reminder three days before, even after a legacy push', async () => {
+test('a distant conflict is recorded early and sends one actionable reminder seven days before, even after a legacy push', async () => {
   const [meeting] = regularMeetings();
   const original = wednesday + 21 * DAY;
   meeting.start.dateTime = iso(original);
@@ -95,11 +95,11 @@ test('a distant conflict is recorded early and sends one actionable reminder thr
   await app.store.push({ ...legacy, conflictId: conflict.id }, monday).all();
   sqlite.prepare("UPDATE outbox SET state='sent' WHERE id=?").run(legacy.id);
 
-  setNow(original - 3 * DAY - 1);
+  setNow(original - 7 * DAY - 1);
   await scan(app);
   await app.drain();
   assert.deepEqual(sent, []);
-  setNow(original - 3 * DAY);
+  setNow(original - 7 * DAY);
   await scan(app);
   await app.drain();
   await scan(app);
@@ -112,7 +112,7 @@ test('a distant conflict is recorded early and sends one actionable reminder thr
 
 test('no open rebooking slots alert the teacher, and later availability makes the student reminder actionable', async () => {
   const [meeting] = regularMeetings();
-  const block = event('blocked-week', monday, monday + 9 * DAY);
+  const block = event('blocked-window', monday, monday + 16 * DAY);
   const context = await fixture({ events: [meeting, block], enable: false });
   const { app, events, sent } = context;
   await app.conflicts.setEnabled(true);
@@ -147,7 +147,9 @@ test('confirmed rebooking moves the original recurring instance and LINE booking
   assert.equal(extra.event_id, bookingEvent);
   assert.match((await openBooking(context, 'lin', extra.id)).text, /無法辦理/);
 
-  await openBooking(context, 'lin', regular.id);
+  await app.drain(10);
+  assert.match((await openBooking(context, 'lin')).template.text, /原訂 .* 的晤談待改期/);
+  assert.equal(sqlite.prepare("SELECT reschedule_id FROM bookings WHERE state='offered'").get().reschedule_id, regular.id);
   const movedRegular = await confirmBooking(context, 'lin');
   assert.equal(movedRegular.choice.reply.template.actions[0].label, '確認改期');
   await Promise.all([app.bookings.applyOne(movedRegular.id), app.bookings.applyOne(movedRegular.id)]);
@@ -176,6 +178,57 @@ test('confirmed rebooking moves the original recurring instance and LINE booking
   assert.deepEqual({ ...oldBooking }, { target_start: movedExtra.slot.start, target_end: movedExtra.slot.end, state: 'booked' });
   assert.equal(events.find(item => item.id === bookingEvent).extendedProperties.private[BOOKING_MARKER], created.id);
   assert.ok((await app.conflicts.status()).cases.every(row => row.state === 'resolved'));
+});
+
+test('a normal booking card issued before the conflict notice replaces the original once the notice is sent', async () => {
+  const [meeting] = regularMeetings();
+  const context = await fixture({ events: [meeting, event('busy', wednesday, wednesday + MEETING_LENGTH)], enable: false });
+  const { app, action, sqlite, updates, creations } = context;
+  await app.conflicts.setEnabled(true);
+  await app.conflicts.run();
+  const [conflict] = (await app.conflicts.status()).cases;
+  await openBooking(context, 'lin');
+  const offer = sqlite.prepare("SELECT id,reschedule_id,options FROM bookings WHERE state='offered'").get();
+  assert.equal(offer.reschedule_id, null);
+  const selection = { caseId: offer.id, index: 0 };
+  assert.equal((await app.onLine(action('book-choice', 'lin', selection))).reply.template.actions[0].label, '確認預約');
+
+  await app.drain();
+  const confirmations = await Promise.all([
+    app.onLine(action('book-confirm', 'lin', selection)),
+    app.onLine(action('book-confirm', 'lin', selection)),
+  ]);
+  assert.equal(confirmations.filter(item => item.bookingId === offer.id).length, 1);
+  assert.match(confirmations.find(item => item.bookingId).reply, /改期確認/);
+  await app.bookings.applyOne(offer.id);
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].eventId, meeting.id);
+  assert.deepEqual(updates[0].slot, JSON.parse(offer.options)[selection.index]);
+  assert.deepEqual(creations, []);
+  assert.equal((await app.conflicts.status()).cases.find(item => item.id === conflict.id).state, 'resolved');
+});
+
+test('a deployment with no fixed meetings can register, book and reschedule a LINE appointment', async () => {
+  const context = await fixture({ events: [], bound: ['teacher'], enable: false, meetingProfile: { ...profile, students: [] } });
+  const { app, action, events, friends, sent, updates, creations } = context;
+  assert.deepEqual(app.config.keys, ['teacher']);
+  friends.add(ids.stranger);
+  await app.onLine(action('registration-submit', 'stranger', { name: '測試學生' }));
+  await openBooking(context, 'stranger');
+  const booked = await confirmBooking(context, 'stranger');
+  await app.bookings.applyOne(booked.id);
+  events.push(event('busy', booked.slot.start, booked.slot.end));
+
+  await app.conflicts.setEnabled(true);
+  await app.conflicts.run();
+  await app.drain(10);
+  assert.ok(sent.some(message => message.to === ids.stranger && message.message.template?.actions[0].label === '重新預約'));
+  assert.match((await openBooking(context, 'stranger')).template.text, /待改期/);
+  const replacement = await confirmBooking(context, 'stranger');
+  await app.bookings.applyOne(replacement.id);
+  assert.equal(creations.length, 1);
+  assert.equal(updates[0].eventId, bookingEventId(booked.id));
+  assert.equal((await app.conflicts.status()).cases[0].state, 'resolved');
 });
 
 test('birthdays, transparent tasks and unconfirmed events are excluded, while peer overlap goes to the teacher', async () => {

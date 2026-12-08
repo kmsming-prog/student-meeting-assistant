@@ -81,7 +81,7 @@ export function sampleEvents() {
   ];
 }
 
-export async function fixture({ events = sampleEvents(), bound = ['teacher', 'lin', 'pan'], enable = true, calendarCallback } = {}) {
+export async function fixture({ events = sampleEvents(), bound = ['teacher', 'lin', 'pan'], enable = true, calendarCallback, meetingProfile = profile } = {}) {
   const { db, sqlite } = database();
   const store = new Store(db);
   let now = monday;
@@ -130,7 +130,7 @@ export async function fixture({ events = sampleEvents(), bound = ['teacher', 'li
     async profile(userId) { return friends.has(userId) ? { displayName: 'LINE 暱稱' } : null; },
     async menuForUser(userId) { return friends.has(userId) ? menuId : null; },
   };
-  const config = configuration({ MEETING_PROFILE: JSON.stringify(profile) });
+  const config = configuration({ MEETING_PROFILE: JSON.stringify(meetingProfile) });
   const app = new MeetingAssistant({ config, store, google, line, calendarCallback, now: () => now });
   await store.setup(config.keys);
   function action(type, user, attrs = {}) {

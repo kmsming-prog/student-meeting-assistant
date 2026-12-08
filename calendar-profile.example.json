@@ -1,20 +1,5 @@
 {
-  "calendarId": "teacher@example.com",
+  "calendarId": "TEST_CALENDAR_ID@group.calendar.google.com",
   "busyCalendarIds": [],
-  "students": [
-    {
-      "key": "student_a",
-      "name": "範例學生甲",
-      "seriesId": "EXAMPLE_RECURRING_EVENT_A",
-      "weekday": 1,
-      "start": "09:00"
-    },
-    {
-      "key": "student_b",
-      "name": "範例學生乙",
-      "seriesId": "EXAMPLE_RECURRING_EVENT_B",
-      "weekday": 4,
-      "start": "10:00"
-    }
-  ]
+  "students": []
 }

@@ -1,22 +1,32 @@
-# 學生晤談助理
+# 學生晤談助理｜AI 帶做教學包
 
-用 LINE 官方帳號和 Google 日曆提供學生晤談預約。學生先登記姓名，再從老師開放且日曆有空的時間選擇。確認後會再次檢查空檔，寫入日曆並發送結果。固定晤談或已預約的活動撞期時，可提醒學生重選時段，或由老師接手。
+用自己的 LINE 官方帳號收學生預約，讓 Google 日曆決定哪些時段還有空。這份教學包包含可部署的程式、圖文選單、設定範例和測試。上線後以規則運作，無需購買 AI API。
 
-## 從哪裡開始
+[直接下載完整教學包 ZIP](https://raw.githubusercontent.com/kmsming-prog/student-meeting-assistant/main/downloads/student-meeting-assistant-teaching-kit.zip) · [給 AI 的開工指令](START_HERE_AI.md)
 
-1. 決定預約對象、開放時段、晤談長度、可預約日期範圍和需要老師接手的情況。
-2. 準備自己的 LINE 官方帳號、可授權的 Google 日曆及 Cloudflare 帳號。準備一份獨立的測試日曆和測試帳號。
-3. 參考 [部署和試跑](docs/deployment.md) 與 [日曆設定範例](calendar-profile.example.json)。若交給 AI 協作，請它先讀 [AGENTS.md](AGENTS.md)。
-4. 以 Node.js 24 或以上版本執行 `npm test`。測試使用記憶體資料庫和模擬的 LINE、Google 服務。
+可把這個 GitHub 頁面交給你的 AI，請它先讀開工指令，再依你的進度帶你部署。如果 AI 可以讀取本機檔案，也可把解壓縮後的資料夾直接交給它。
 
-## 預設行為
+## 從這裡開始
 
-- 時區為台灣。一般預約從明天起連續七天，每次 30 分鐘。每週開放時段定義在 [src/time.mjs](src/time.mjs)。
-- 加入官方帳號的好友可點「登記姓名」。點「預約／取消晤談」時，已有尚未開始的 LINE 預約會先看到取消確認，其他學生會看到可約空檔。
-- 學生選好時段後可選填會談主題。確認後，已填主題會寫進新活動的 Google 日曆說明。
-- 衝突監控會檢查未來 45 天，從原晤談前三天起比對改期空檔。有空檔時通知學生，無空檔時通知老師。固定晤談每次僅更新受影響的單次活動。
-- 學生選「以上時間都不行」時會通知老師，也會收到下週可再預約的提示。
+1. 下載並解壓縮教學包。把整個資料夾交給可讀檔案的 AI；若它可以使用終端機，也能代跑測試和有權限的設定步驟。
+2. 貼上 [給 AI 的開工指令](START_HERE_AI.md)。AI 會先問你開放給誰、哪些時間可約，以及要從哪個進度接手。
+3. 自己登入 LINE、Google 和 Cloudflare，在各平台介面完成授權與填入憑證。從測試日曆和少數測試帳號開始。
+4. 試過姓名登記、預約、取消和撞期改期後，再切到你選定的正式日曆。
 
-## 可以貼給 AI 的需求
+也可照 [逐步部署手冊](docs/deployment.md) 自己操作，最後對照 [驗收表](docs/acceptance.md)。
 
-> 請先讀 README.md、AGENTS.md 和部署手冊。依我的預約對象、開放時間、晤談長度和通知規則調整範本，沿用已有的預約與改期流程。先在本機跑測試，再協助我用自己的測試帳號和日曆試跑。需要我操作的帳號授權步驟請列出來。
+## 學生怎麼用
+
+![LINE 圖文選單，左側是預約／取消晤談，右側是登記姓名](assets/booking-menu.png)
+
+學生加入官方帳號，登記姓名後選空檔。系統在確認預約時重查 Google 日曆，再寫入活動。收到改期通知後，從原通知或主選單選新時段，都會更新原晤談。若時間都不適合，可以請老師協助。
+
+預設為台灣時間、每次 30 分鐘、明天起可約 14 天。系統檢查未來 45 天的撞期，從原晤談前 7 天起通知。每週開放時間可讓 AI 依你的規則調整。
+
+## 準備的帳號與費用
+
+- **LINE 官方帳號。** 台灣輕用量方案月費 0 元，每月 200 則計費訊息。預約卡和翻頁的即時回覆不計入，系統主動發送的確認及撞期通知會計入。學生和老師若都收到一次推播，合計占兩則。這份程式預設每月最多嘗試 180 次推播，帳號其他推播也會占用平台額度。 [台灣 LINE 方案](https://tw.linebiz.com/column/LINEOA-2026-Price-Plan/) · [LINE 訊息計量](https://developers.line.biz/en/docs/messaging-api/pricing/)
+- **Google Calendar 和 Google Cloud。** 先建一本測試日曆，再授權專用服務帳戶讀寫它。選配的固定晤談沿用原有週期事件。 [Calendar 共用權限](https://developers.google.com/workspace/calendar/api/concepts/sharing/)
+- **Cloudflare。** Worker 接 LINE 與日曆通知，D1 儲存預約和發送紀錄，兩者都有免費額度。 [Workers 方案](https://developers.cloudflare.com/workers/platform/pricing/) · [D1 方案](https://developers.cloudflare.com/d1/platform/pricing/)
+
+既有公開程式來源可在 [GitHub 範本](https://github.com/kmsming-prog/student-meeting-assistant) 查閱。依教學包操作時，請以解壓縮後的程式和手冊為準。

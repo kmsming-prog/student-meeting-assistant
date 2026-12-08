@@ -70,20 +70,21 @@ test('registration excludes non-friends and parallel claims preserve the first b
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM audit WHERE action='student_registered'").get().count, 1);
 });
 
-test('an existing conflict is sent once to the newly registered student on the next check', async () => {
+test('a conflict alerts the teacher once if the student is unreachable, then notifies the student after registration', async () => {
   const events = sampleEvents();
   events[0].end.dateTime = iso(wednesday + MEETING_LENGTH);
   const { app, action, line, friends, sent } = await fixture({ bound: ['teacher'], events });
   await app.conflicts.setEnabled(true);
   await app.conflicts.run();
   await app.drain();
-  assert.deepEqual(sent, []);
+  await app.scheduled(monday);
+  assert.deepEqual(sent.map(message => message.to), [ids.teacher]);
+  assert.match(sent[0].message.text, /無法透過 LINE 通知學生/);
   friends.add(ids.lin);
   line.profile = async () => ({ displayName: '甲同學' });
   await app.onLine(action('register', 'lin'));
   await app.scheduled(monday);
   await app.scheduled(monday);
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].to, ids.lin);
-  assert.equal(sent[0].message.template.actions[0].label, '重新預約');
+  assert.deepEqual(sent.map(message => message.to), [ids.teacher, ids.lin]);
+  assert.equal(sent[1].message.template.actions[0].label, '重新預約');
 });

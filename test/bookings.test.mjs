@@ -12,11 +12,11 @@ async function start(app, action, person) {
   return app.bookings.offer(userId, key, timestamp);
 }
 
-test('offers use tomorrow through the seventh Taipei date, even with a free same-day slot', async () => {
+test('offers use tomorrow through the fourteenth Taipei date, even with a free same-day slot', async () => {
   const today = tuesday - 3 * HOUR;
   const firstMidnight = tuesday + 13 * HOUR;
-  const lastTuesday = tuesday + 7 * DAY;
-  const cutoff = firstMidnight + 7 * DAY;
+  const lastTuesday = tuesday + 14 * DAY;
+  const cutoff = firstMidnight + 14 * DAY;
   const { app, action, google, events, setNow, sqlite } = await fixture({
     events: [event('busy-before-last-day', firstMidnight, lastTuesday - HOUR)],
   });
@@ -100,11 +100,11 @@ test('reopening an offer shows the newly added lunch slots in pages to its owner
   const original = sqlite.prepare('SELECT id,options FROM bookings').get();
   const all = JSON.parse(original.options);
   const previous = all.filter(slot => localTime(slot.start) !== '12:30');
-  assert.equal(previous.length, 18);
+  assert.equal(previous.length, 36);
   sqlite.prepare('UPDATE bookings SET options=? WHERE id=?').run(JSON.stringify(previous), original.id);
 
   let card = await start(app, action, 'lin');
-  assert.match(card.altText, /第 1–6 個，共 21 個時段/);
+  assert.match(card.altText, /第 1–6 個，共 42 個時段/);
   const grid = card.contents.body.contents.filter(component => component.layout === 'horizontal');
   assert.deepEqual(grid.map(row => row.contents.length), [2, 2, 2]);
   assert.equal(sqlite.prepare('SELECT state FROM bookings WHERE id=?').get(original.id).state, 'closed');
@@ -122,27 +122,29 @@ test('reopening an offer shows the newly added lunch slots in pages to its owner
   const olderPage = tap('rma:book-page:' + id + ':1');
   assert.equal(olderPage.offset, 3);
   const legacyReply = (await app.onLine(olderPage)).reply;
-  assert.match(legacyReply.altText, /第 4–9 個，共 21 個時段/);
+  assert.match(legacyReply.altText, /第 4–9 個，共 42 個時段/);
   assert.equal(bookingCardActions(legacyReply)[0].data, 'rma:book-choice:' + id + ':3');
 
   const shown = [];
-  for (let page = 0; page < 4; page++) {
+  const pageSize = 6;
+  const pageCount = Math.ceil(all.length / pageSize);
+  for (let page = 0; page < pageCount; page++) {
     const actions = bookingCardActions(card);
     assert.equal(actions.at(-1).label, '以上時間都不行');
     const slots = actions.filter(option => option.data.startsWith('rma:book-choice:'));
     shown.push(...slots.map(option => Number(option.data.split(':').at(-1))));
-    if (page === 3) {
-      assert.equal(actions.length, 4);
+    if (page === pageCount - 1) {
+      assert.equal(actions.length, slots.length + 1);
     } else {
-      assert.equal(actions[6].label, '查看更多時段');
-      const next = tap(actions[6].data);
-      assert.equal(next.offset, (page + 1) * 6);
+      assert.equal(actions[pageSize].label, '查看更多時段');
+      const next = tap(actions[pageSize].data);
+      assert.equal(next.offset, (page + 1) * pageSize);
       card = (await app.onLine(next)).reply;
       assert.deepEqual(await app.onLine(next), {});
     }
   }
   assert.deepEqual(shown, all.map((_, index) => index));
-  assert.match((await app.onLine(action('book-more', 'lin', { caseId: id, offset: 21 }))).reply, /已失效/);
+  assert.match((await app.onLine(action('book-more', 'lin', { caseId: id, offset: all.length }))).reply, /已失效/);
 });
 
 test('a LINE friend can book with a registered name, bind a fixed meeting later, and lose access on unfollow', async () => {

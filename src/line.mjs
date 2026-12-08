@@ -1,5 +1,5 @@
 import { TEACHER } from './config.mjs';
-import { dateLabel, intervalLabel, label, localTime } from './time.mjs';
+import { BOOKING_DAYS, dateLabel, intervalLabel, label, localTime } from './time.mjs';
 
 const origin = 'https://api.line.me/v2/bot';
 const mediaOrigin = 'https://api-data.line.me/v2/bot';
@@ -90,7 +90,7 @@ function bookingSlotsCard(id, options, offset, decline) {
         contents: [
           { type: 'text', text: '選擇預約時段', size: 'lg', weight: 'bold', color: '#173B35' },
           { type: 'text', text: count, size: 'sm', color: '#38564D' },
-          { type: 'text', text: '明天起 7 天內，時間為台灣時間', size: 'xs', color: '#38564D' },
+          { type: 'text', text: `明天起 ${BOOKING_DAYS} 天內，時間為台灣時間`, size: 'xs', color: '#38564D' },
           ...rows,
         ],
       },
@@ -99,7 +99,7 @@ function bookingSlotsCard(id, options, offset, decline) {
   };
 }
 
-export function bookingMessage(item, offset = 0) {
+export function bookingMessage(item, offset = 0, conflict = null) {
   const options = JSON.parse(item.options);
   if (offset > 0 && offset >= options.length) return null;
   const decline = button('以上時間都不行', 'rma:book-decline:' + item.id);
@@ -108,10 +108,11 @@ export function bookingMessage(item, offset = 0) {
   }
   const action = item.reschedule_id ? '確認改期' : '確認預約';
   const text = options.length
-    ? '可選明天起 7 天內的 30 分鐘時段（台灣時間）。選好後請點「' + action + '」。'
-    : '明天起 7 天內暫無可用時段。可點下方按鈕請老師協助。';
+    ? `可選明天起 ${BOOKING_DAYS} 天內的 30 分鐘時段（台灣時間）。選好後請點「${action}」。`
+    : `明天起 ${BOOKING_DAYS} 天內暫無可用時段。可點下方按鈕請老師協助。`;
+  const original = conflict ? '原訂 ' + intervalLabel(conflict.original_start, conflict.original_end) + ' 的晤談待改期。' : '';
   const times = timeButtons(item.id, 'book-choice', options.slice(0, BOOKING_TEMPLATE_SLOT_LIMIT));
-  return buttons(text, [...times, decline]);
+  return buttons(original + text, [...times, decline]);
 }
 
 export function confirmationMessage(item, index, booking, bookingName) {
